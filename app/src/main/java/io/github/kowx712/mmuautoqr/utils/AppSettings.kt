@@ -6,6 +6,7 @@ import androidx.core.content.edit
 
 private const val APP_SETTINGS_PREFS_NAME = "app_settings"
 private const val AUTO_OPEN_QR_SCANNER_KEY = "auto_open_qr_scanner"
+private const val WEBVIEW_DEBUGGING_KEY = "webview_debugging"
 
 interface BooleanStore {
     fun getBoolean(key: String, defaultValue: Boolean): Boolean
@@ -48,5 +49,12 @@ class AppSettings(
 
     fun setOpenQrScannerEnabled(enabled: Boolean) {
         booleanStore.putBoolean(AUTO_OPEN_QR_SCANNER_KEY, enabled)
+    }
+
+    fun isWebViewDebuggingEnabled(): Boolean =
+        booleanStore.getBoolean(WEBVIEW_DEBUGGING_KEY, false)
+
+    fun setWebViewDebuggingEnabled(enabled: Boolean) {
+        booleanStore.putBoolean(WEBVIEW_DEBUGGING_KEY, enabled)
     }
 }

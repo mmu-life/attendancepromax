@@ -1,6 +1,7 @@
 package io.github.kowx712.mmuautoqr.ui.screens
 
 import android.util.Log
+import android.webkit.WebView
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.QrCode
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -61,6 +63,8 @@ fun SettingsScreenPreview() {
         SettingsScreenContent(
             isOpenQrScannerEnabled = true,
             onOpenQrScannerChanged = {},
+            isWebViewDebuggingEnabled = false,
+            onWebViewDebuggingChanged = {},
             onExportRenderedHtmlLogs = {},
             bottomInnerPadding = 0.dp,
         )
@@ -90,6 +94,7 @@ fun SettingsScreen(
         )
     )
     val isOpenQrScannerEnabled by viewModel.isOpenQrScannerEnabled
+    val isWebViewDebuggingEnabled by viewModel.isWebViewDebuggingEnabled
     val noRenderedHtmlLogsMessage = stringResource(R.string.no_rendered_html_logs)
     val exportRenderedHtmlLogsSucceededMessage = stringResource(R.string.export_rendered_html_logs_succeeded)
     val exportRenderedHtmlLogsFailedMessage = stringResource(R.string.export_rendered_html_logs_failed)
@@ -132,6 +137,15 @@ fun SettingsScreen(
     SettingsScreenContent(
         isOpenQrScannerEnabled = isOpenQrScannerEnabled,
         onOpenQrScannerChanged = viewModel::setOpenQrScannerAutomaticallyEnabled,
+        isWebViewDebuggingEnabled = isWebViewDebuggingEnabled,
+        onWebViewDebuggingChanged = { enabled ->
+            viewModel.setWebViewDebuggingEnabled(enabled)
+            runCatching {
+                WebView.setWebContentsDebuggingEnabled(enabled)
+            }.onFailure { error ->
+                Log.w(SETTINGS_EXPORT_LOG_TAG, "Failed to update WebView debugging state", error)
+            }
+        },
         onExportRenderedHtmlLogs = {
             exportRenderedHtmlLogs(
                 scope = scope,
@@ -166,6 +180,8 @@ fun SettingsScreen(
 private fun SettingsScreenContent(
     isOpenQrScannerEnabled: Boolean,
     onOpenQrScannerChanged: (Boolean) -> Unit,
+    isWebViewDebuggingEnabled: Boolean,
+    onWebViewDebuggingChanged: (Boolean) -> Unit,
     onExportRenderedHtmlLogs: () -> Unit,
     bottomInnerPadding: Dp,
 ) {
@@ -194,6 +210,13 @@ private fun SettingsScreenContent(
                     supportingContent = { Text(stringResource(R.string.open_qr_scanner_summary)) },
                     checked = isOpenQrScannerEnabled,
                     onCheckedChange = onOpenQrScannerChanged,
+                )
+                SwitchItem(
+                    headlineContent = { Text(stringResource(R.string.webview_debugging)) },
+                    leadingContent = { Icon(Icons.Rounded.BugReport, null) },
+                    supportingContent = { Text(stringResource(R.string.webview_debugging_summary)) },
+                    checked = isWebViewDebuggingEnabled,
+                    onCheckedChange = onWebViewDebuggingChanged,
                 )
                 ListItem(
                     modifier = Modifier.clickable { onExportRenderedHtmlLogs() },

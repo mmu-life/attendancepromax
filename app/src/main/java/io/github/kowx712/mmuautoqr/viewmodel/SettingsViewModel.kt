@@ -34,15 +34,20 @@ class SettingsViewModel(
     private val _isOpenQrScannerEnabled = mutableStateOf(true)
     val isOpenQrScannerEnabled: State<Boolean> = _isOpenQrScannerEnabled
 
+    private val _isWebViewDebuggingEnabled = mutableStateOf(false)
+    val isWebViewDebuggingEnabled: State<Boolean> = _isWebViewDebuggingEnabled
+
     init {
         refresh()
     }
 
     fun refresh() {
         viewModelScope.launch {
-            _isOpenQrScannerEnabled.value = withContext(ioDispatcher) {
-                appSettings.isOpenQrScannerEnabled()
+            val (openQrScannerEnabled, webViewDebuggingEnabled) = withContext(ioDispatcher) {
+                appSettings.isOpenQrScannerEnabled() to appSettings.isWebViewDebuggingEnabled()
             }
+            _isOpenQrScannerEnabled.value = openQrScannerEnabled
+            _isWebViewDebuggingEnabled.value = webViewDebuggingEnabled
         }
     }
 
@@ -52,6 +57,15 @@ class SettingsViewModel(
                 appSettings.setOpenQrScannerEnabled(enabled)
             }
             _isOpenQrScannerEnabled.value = enabled
+        }
+    }
+
+    fun setWebViewDebuggingEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            withContext(ioDispatcher) {
+                appSettings.setWebViewDebuggingEnabled(enabled)
+            }
+            _isWebViewDebuggingEnabled.value = enabled
         }
     }
 

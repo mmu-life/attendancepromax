@@ -34,9 +34,41 @@ class WebViewHtmlSnapshotStore(
         return snapshotFile
     }
 
+    fun createHarFile(url: String?): File {
+        snapshotDir.mkdirs()
+
+        val normalizedUrl = sanitizeFilenameSegment(url.orEmpty())
+            .ifBlank { "session" }
+        return snapshotDir.resolve("${timestampProvider()}-$normalizedUrl.har")
+    }
+
+    fun saveHar(url: String?, harJson: String): File {
+        return saveHar(createHarFile(url), harJson)
+    }
+
+    fun saveHar(targetFile: File, harJson: String): File {
+        require(harJson.isNotBlank()) { "HAR content must not be blank" }
+
+        val parentDir = targetFile.parentFile ?: snapshotDir
+        parentDir.mkdirs()
+
+        val tempFile = File(parentDir, "${targetFile.name}.tmp")
+        tempFile.writeText(harJson, Charsets.UTF_8)
+        if (!tempFile.renameTo(targetFile)) {
+            targetFile.writeText(harJson, Charsets.UTF_8)
+            tempFile.delete()
+        }
+        return targetFile
+    }
+
     fun createExportZip(): File? {
         val snapshotFiles = snapshotDir
-            .listFiles { file -> file.isFile && file.extension.equals("html", ignoreCase = true) }
+            .listFiles { file ->
+                file.isFile && (
+                    file.extension.equals("html", ignoreCase = true) ||
+                        file.extension.equals("har", ignoreCase = true)
+                    )
+            }
             ?.sortedBy { it.name }
             .orEmpty()
 
@@ -45,7 +77,7 @@ class WebViewHtmlSnapshotStore(
         }
 
         exportDir.mkdirs()
-        val exportZip = exportDir.resolve("${timestampProvider()}-rendered-html.zip")
+        val exportZip = exportDir.resolve("${timestampProvider()}-webview-logs.zip")
         ZipOutputStream(exportZip.outputStream().buffered()).use { zipOutputStream ->
             snapshotFiles.forEach { snapshotFile ->
                 zipOutputStream.putNextEntry(ZipEntry(snapshotFile.name))
@@ -87,4 +119,6 @@ private fun sanitizeFilenameSegment(value: String): String {
         .replace(Regex("^https?://"), "")
         .replace(Regex("[^a-z0-9]+"), "-")
         .trim('-')
+        .take(100)
+        .trimEnd('-')
 }

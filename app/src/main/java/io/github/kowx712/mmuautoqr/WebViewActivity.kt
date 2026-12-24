@@ -48,11 +48,16 @@ import androidx.core.view.WindowCompat
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import io.github.kowx712.mmuautoqr.models.User
 import io.github.kowx712.mmuautoqr.ui.theme.AutoqrTheme
+import io.github.kowx712.mmuautoqr.utils.AppSettings
 import io.github.kowx712.mmuautoqr.utils.UserManager
+import io.github.kowx712.mmuautoqr.utils.WebViewCdpHarRecorder
 import io.github.kowx712.mmuautoqr.utils.WebViewHtmlSnapshotStore
 import io.github.kowx712.mmuautoqr.utils.decodeEvaluateJavascriptResult
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 private const val AUTOMATION_ASSET_FILE_NAME = "automation.js"
 private const val AUTOMATION_USER_ID_PLACEHOLDER = "__USER_ID__"
@@ -63,7 +68,14 @@ private const val WEBVIEW_SNAPSHOT_LOG_TAG = "WebViewSnapshots"
 private const val INTERMEDIATE_LOGIN_QUERY_MARKER = "cmd=login"
 private const val INTERMEDIATE_LOGIN_ERROR_MARKER = "errorCode=105"
 private const val EXPIRED_QR_MESSAGE_MARKER = "Please signin from proper QR Code URL"
+private const val ATTENDANCE_LOGIN_PASSWORD_FIELD = "N_QRCODE_DRV_PASSWORD"
+private val PASSWORD_INPUT_REGEX = Regex(
+    """<input\b[^>]*\btype\s*=\s*["']?password["']?""",
+    setOf(RegexOption.IGNORE_CASE)
+)
 private const val POST_SUBMIT_LOAD_TIMEOUT_MS = 3000L
+private const val HAR_RECORDER_READY_TIMEOUT_MS = 2500L
+private const val HAR_SNAPSHOT_DEBOUNCE_MS = 400L
 
 internal fun renderAutomationScriptTemplate(
     template: String,
@@ -105,6 +117,15 @@ internal fun isExpiredAttendancePage(renderedHtml: String): Boolean {
     return renderedHtml.contains(EXPIRED_QR_MESSAGE_MARKER, ignoreCase = true)
 }
 
+internal fun hasAttendanceLoginFormFields(renderedHtml: String): Boolean {
+    if (renderedHtml.isBlank()) {
+        return false
+    }
+
+    return renderedHtml.contains(ATTENDANCE_LOGIN_PASSWORD_FIELD, ignoreCase = true) ||
+        PASSWORD_INPUT_REGEX.containsMatchIn(renderedHtml)
+}
+
 internal fun shouldRetryAttendancePageLoad(
     requestedUrl: String,
     renderedUrl: String?,
@@ -124,9 +145,10 @@ internal fun shouldInjectAutomationForUser(
     hasWebView: Boolean,
     attendanceUrl: String,
     isLoadingPage: Boolean,
-    isError: Boolean
+    isError: Boolean,
+    isLoginFormReady: Boolean = true
 ): Boolean {
-    if (!hasWebView || attendanceUrl.isBlank() || isLoadingPage || isError) {
+    if (!hasWebView || attendanceUrl.isBlank() || isLoadingPage || isError || !isLoginFormReady) {
         return false
     }
 
@@ -139,11 +161,28 @@ internal fun shouldInjectAutomationForUser(
 
 class WebViewActivity : ComponentActivity() {
     private lateinit var mainHandler: Handler
+    private lateinit var htmlSnapshotStore: WebViewHtmlSnapshotStore
+    private var isWebViewDebuggingEnabled: Boolean = false
+    private var appVersionName: String = "1.0"
+    private var harRecorder: WebViewCdpHarRecorder? = null
+    private var pendingHarSaveRunnable: Runnable? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         actionBar?.hide()
         mainHandler = Handler(Looper.getMainLooper())
+        htmlSnapshotStore = WebViewHtmlSnapshotStore(
+            snapshotDir = File(cacheDir, "webview-snapshots")
+        )
+        isWebViewDebuggingEnabled = AppSettings(this).isWebViewDebuggingEnabled()
+        appVersionName = runCatching {
+            packageManager.getPackageInfo(packageName, 0).versionName
+        }.getOrNull().orEmpty().ifBlank { "1.0" }
+        runCatching {
+            WebView.setWebContentsDebuggingEnabled(isWebViewDebuggingEnabled)
+        }.onFailure { error ->
+            Log.w(WEBVIEW_SNAPSHOT_LOG_TAG, "Failed to update WebView debugging state", error)
+        }
 
         setContent {
             AutoqrTheme {
@@ -160,19 +199,52 @@ class WebViewActivity : ComponentActivity() {
         }
     }
 
+    override fun onStop() {
+        super.onStop()
+        harRecorder?.saveSnapshotAsync()
+    }
+
     override fun onDestroy() {
+        pendingHarSaveRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingHarSaveRunnable = null
+        harRecorder?.stopAndSaveAsync()
+        harRecorder = null
         super.onDestroy()
         mainHandler.removeCallbacksAndMessages(null)
+    }
+
+    private fun startHarRecorderIfEnabled(initialUrl: String) {
+        if (!isWebViewDebuggingEnabled || harRecorder != null) return
+        val recorder = WebViewCdpHarRecorder(
+            snapshotStore = htmlSnapshotStore,
+            initialUrl = initialUrl,
+            creatorVersion = appVersionName,
+        )
+        harRecorder = recorder
+        recorder.start()
+    }
+
+    private fun scheduleHarSnapshotSave() {
+        val recorder = harRecorder ?: return
+        pendingHarSaveRunnable?.let { mainHandler.removeCallbacks(it) }
+        val runnable = Runnable {
+            pendingHarSaveRunnable = null
+            recorder.saveSnapshotAsync()
+        }
+        pendingHarSaveRunnable = runnable
+        mainHandler.postDelayed(runnable, HAR_SNAPSHOT_DEBOUNCE_MS)
+    }
+
+    private fun stopHarRecorder() {
+        pendingHarSaveRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingHarSaveRunnable = null
+        harRecorder?.stopAndSaveAsync()
+        harRecorder = null
     }
 
     @Composable
     private fun WebViewScreen() {
         val userManager = remember { UserManager(this@WebViewActivity) }
-        val htmlSnapshotStore = remember {
-            WebViewHtmlSnapshotStore(
-                snapshotDir = File(cacheDir, "webview-snapshots")
-            )
-        }
         var activeUsers by remember { mutableStateOf<List<User>>(emptyList()) }
         var isLoadingUsers by remember { mutableStateOf(true) }
 
@@ -192,9 +264,11 @@ class WebViewActivity : ComponentActivity() {
         var webViewRef by remember { mutableStateOf<WebView?>(null) }
         var hasStartedInitialLoad by remember { mutableStateOf(false) }
         var hasRetriedIntermediatePage by remember { mutableStateOf(false) }
+        var isLoginFormReady by remember { mutableStateOf(false) }
         var lastInjectedUserIndex by remember { mutableIntStateOf(-1) }
         var waitingForPostSubmitLoad by remember { mutableStateOf(false) }
         var postSubmitLoadTimeoutRunnable by remember { mutableStateOf<Runnable?>(null) }
+        val activeNavigationGeneration = remember { AtomicLong(0L) }
         val attendanceUrl = remember {
             if (intent.action == Intent.ACTION_VIEW) {
                 intent.dataString ?: ""
@@ -208,9 +282,12 @@ class WebViewActivity : ComponentActivity() {
 
         fun restartAutomation() {
             mainHandler.removeCallbacksAndMessages(null)
+            harRecorder?.saveSnapshotAsync()
             automationRunId += 1
             currentUserIndex = 0
             lastInjectedUserIndex = -1
+            waitingForPostSubmitLoad = false
+            postSubmitLoadTimeoutRunnable = null
             statusText = getString(R.string.loading_attendance_page)
             isError = false
             errorMessage = ""
@@ -218,6 +295,7 @@ class WebViewActivity : ComponentActivity() {
             isRefreshing = true
             hasStartedInitialLoad = true
             hasRetriedIntermediatePage = false
+            isLoginFormReady = false
             webViewRef?.stopLoading()
             webViewRef?.post {
                 if (attendanceUrl.isNotEmpty()) {
@@ -228,6 +306,7 @@ class WebViewActivity : ComponentActivity() {
 
         fun reopenQrScanner() {
             mainHandler.removeCallbacksAndMessages(null)
+            stopHarRecorder()
             webViewRef?.stopLoading()
             startActivity(Intent(this@WebViewActivity, QRScannerActivity::class.java))
             finish()
@@ -249,12 +328,21 @@ class WebViewActivity : ComponentActivity() {
             return
         }
 
-        LaunchedEffect(webViewRef, attendanceUrl, hasStartedInitialLoad) {
+        LaunchedEffect(webViewRef, attendanceUrl) {
             val webView = webViewRef ?: return@LaunchedEffect
             if (!hasStartedInitialLoad && attendanceUrl.isNotEmpty()) {
+                val initialRunId = automationRunId
                 hasStartedInitialLoad = true
-                webView.post {
-                    webView.loadUrl(attendanceUrl)
+                val recorder = harRecorder
+                if (recorder != null) {
+                    withContext(Dispatchers.IO) {
+                        recorder.awaitReady(HAR_RECORDER_READY_TIMEOUT_MS)
+                    }
+                }
+                if (initialRunId == automationRunId) {
+                    webView.post {
+                        webView.loadUrl(attendanceUrl)
+                    }
                 }
             }
         }
@@ -266,6 +354,7 @@ class WebViewActivity : ComponentActivity() {
             activeUsers,
             isLoadingPage,
             isError,
+            isLoginFormReady,
             automationRunId
         ) {
             val webView = webViewRef ?: return@LaunchedEffect
@@ -276,7 +365,8 @@ class WebViewActivity : ComponentActivity() {
                     hasWebView = true,
                     attendanceUrl = attendanceUrl,
                     isLoadingPage = isLoadingPage,
-                    isError = isError
+                    isError = isError,
+                    isLoginFormReady = isLoginFormReady
                 )
             ) {
                 return@LaunchedEffect
@@ -284,12 +374,12 @@ class WebViewActivity : ComponentActivity() {
 
             val user = activeUsers[currentUserIndex]
             val runId = automationRunId
-            lastInjectedUserIndex = currentUserIndex
             delay(1000)
-            if (runId != automationRunId) {
+            if (runId != automationRunId || isLoadingPage || isError || !isLoginFormReady) {
                 return@LaunchedEffect
             }
 
+            lastInjectedUserIndex = currentUserIndex
             val renderedScript = renderAutomationScriptTemplate(
                 template = automationScriptTemplate,
                 userId = user.userId,
@@ -322,10 +412,40 @@ class WebViewActivity : ComponentActivity() {
                 AttendanceWebView(
                     isRefreshing = isRefreshing,
                     onRefresh = ::restartAutomation,
+                    onPageStarted = { _ ->
+                        activeNavigationGeneration.incrementAndGet()
+                        isLoginFormReady = false
+                        isError = false
+                        if (!waitingForPostSubmitLoad && lastInjectedUserIndex == -1) {
+                            isLoadingPage = true
+                        }
+                    },
+                    onPageCommitVisible = { webView, committedUrl ->
+                        val effectiveUrl = committedUrl ?: webView.url
+                        if (!shouldRetryAttendancePageLoad(
+                                requestedUrl = attendanceUrl,
+                                renderedUrl = effectiveUrl,
+                                hasRetriedIntermediatePage = hasRetriedIntermediatePage
+                            )
+                        ) {
+                            isLoadingPage = false
+                            isRefreshing = false
+                        }
+                    },
                     onPageFinished = { webView, renderedUrl ->
+                        val finishedGeneration = activeNavigationGeneration.get()
+                        scheduleHarSnapshotSave()
                         webView.evaluateJavascript(HTML_CAPTURE_SCRIPT) { serializedHtml ->
+                            if (activeNavigationGeneration.get() != finishedGeneration) {
+                                return@evaluateJavascript
+                            }
+
                             val renderedHtml = decodeEvaluateJavascriptResult(serializedHtml)
+                            val effectiveUrl = renderedUrl ?: webView.url
+
                             if (renderedHtml.isBlank()) {
+                                isLoadingPage = false
+                                isRefreshing = false
                                 return@evaluateJavascript
                             }
 
@@ -333,17 +453,20 @@ class WebViewActivity : ComponentActivity() {
                                 statusText = getString(R.string.loading_attendance_page)
                                 isLoadingPage = false
                                 isRefreshing = false
+                                isLoginFormReady = false
                                 reopenQrScanner()
                                 return@evaluateJavascript
                             }
 
                             if (shouldRetryAttendancePageLoad(
                                     requestedUrl = attendanceUrl,
-                                    renderedUrl = renderedUrl ?: webView.url,
+                                    renderedUrl = effectiveUrl,
                                     hasRetriedIntermediatePage = hasRetriedIntermediatePage
                                 )
                             ) {
                                 hasRetriedIntermediatePage = true
+                                isLoginFormReady = false
+                                lastInjectedUserIndex = -1
                                 statusText = getString(R.string.retrying_attendance_page)
                                 isLoadingPage = true
                                 isRefreshing = true
@@ -357,20 +480,22 @@ class WebViewActivity : ComponentActivity() {
                             Thread {
                                 runCatching {
                                     htmlSnapshotStore.saveSnapshot(
-                                        url = renderedUrl ?: webView.url,
+                                        url = effectiveUrl,
                                         html = renderedHtml
                                     )
                                 }.onFailure { error ->
                                     Log.w(
                                         WEBVIEW_SNAPSHOT_LOG_TAG,
-                                        "Failed to save HTML snapshot for ${renderedUrl ?: webView.url}",
+                                        "Failed to save HTML snapshot for $effectiveUrl",
                                         error
                                     )
                                 }
                             }.start()
+
+                            isLoginFormReady = hasAttendanceLoginFormFields(renderedHtml)
+                            isLoadingPage = false
+                            isRefreshing = false
                         }
-                        isLoadingPage = false
-                        isRefreshing = false
                     },
                     onProvideWebView = { webView ->
                         webView.addJavascriptInterface(object : Any() {
@@ -437,12 +562,18 @@ class WebViewActivity : ComponentActivity() {
                         }, "Android")
                     },
                     onError = { message ->
+                        scheduleHarSnapshotSave()
                         isRefreshing = false
                         isError = true
                         errorMessage = message
                         isLoadingPage = false
                     },
-                    onWebViewInstance = { webViewRef = it }
+                    onWebViewInstance = { webView ->
+                        webViewRef = webView
+                        if (webView != null) {
+                            startHarRecorderIfEnabled(attendanceUrl)
+                        }
+                    }
                 )
 
                 if (isLoadingPage) {
@@ -465,8 +596,10 @@ class WebViewActivity : ComponentActivity() {
     private fun proceedToNextUser(activeUsersList: List<User>, current: Int, onIndex: (Int) -> Unit) {
         val next = current + 1
         if (next < activeUsersList.size) {
+            scheduleHarSnapshotSave()
             onIndex(next)
         } else {
+            stopHarRecorder()
             Toast.makeText(this, getString(R.string.attendance_automation_completed), Toast.LENGTH_LONG).show()
             finish()
         }
@@ -478,6 +611,8 @@ class WebViewActivity : ComponentActivity() {
 private fun AttendanceWebView(
     isRefreshing: Boolean,
     onRefresh: () -> Unit,
+    onPageStarted: (String?) -> Unit,
+    onPageCommitVisible: (WebView, String?) -> Unit,
     onPageFinished: (WebView, String?) -> Unit,
     onProvideWebView: (WebView) -> Unit,
     onError: (String) -> Unit,
@@ -485,8 +620,11 @@ private fun AttendanceWebView(
 ) {
     AndroidView(
         factory = { context ->
-            var currentPageReadyUrl: String? = null
-            var hasDispatchedPageReady = false
+            var navigationGeneration = 0L
+            var hasDispatchedPageCommit = false
+            var lastCommittedUrl: String? = null
+            var hasDispatchedPageFinished = false
+            var lastFinishedUrl: String? = null
             val webView = WebView(context).apply {
                 layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -498,21 +636,29 @@ private fun AttendanceWebView(
                 webViewClient = object : WebViewClient() {
                     override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                         super.onPageStarted(view, url, favicon)
-                        currentPageReadyUrl = url ?: view?.url
-                        hasDispatchedPageReady = false
+                        navigationGeneration += 1
+                        hasDispatchedPageCommit = false
+                        lastCommittedUrl = null
+                        hasDispatchedPageFinished = false
+                        lastFinishedUrl = null
+                        onPageStarted(url ?: view?.url)
                     }
 
                     override fun onPageCommitVisible(view: WebView?, url: String?) {
                         super.onPageCommitVisible(view, url)
-                        view?.postVisualStateCallback(
+                        val currentWebView = view ?: return
+                        val commitGeneration = navigationGeneration
+                        currentWebView.postVisualStateCallback(
                             System.nanoTime(),
                             object : WebView.VisualStateCallback() {
                                 override fun onComplete(requestId: Long) {
-                                    val currentWebView = view
                                     val readyUrl = url ?: currentWebView.url
-                                    if (!hasDispatchedPageReady && (currentPageReadyUrl == null || readyUrl == currentPageReadyUrl)) {
-                                        hasDispatchedPageReady = true
-                                        onPageFinished(currentWebView, readyUrl)
+                                    if (commitGeneration == navigationGeneration &&
+                                        (!hasDispatchedPageCommit || readyUrl != lastCommittedUrl)
+                                    ) {
+                                        hasDispatchedPageCommit = true
+                                        lastCommittedUrl = readyUrl
+                                        onPageCommitVisible(currentWebView, readyUrl)
                                     }
                                 }
                             }
@@ -523,8 +669,9 @@ private fun AttendanceWebView(
                         super.onPageFinished(view, url)
                         val currentWebView = view ?: return
                         val readyUrl = url ?: currentWebView.url
-                        if (!hasDispatchedPageReady && (currentPageReadyUrl == null || readyUrl == currentPageReadyUrl)) {
-                            hasDispatchedPageReady = true
+                        if (!hasDispatchedPageFinished || readyUrl != lastFinishedUrl) {
+                            hasDispatchedPageFinished = true
+                            lastFinishedUrl = readyUrl
                             onPageFinished(currentWebView, readyUrl)
                         }
                     }

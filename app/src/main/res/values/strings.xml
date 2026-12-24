@@ -88,8 +88,10 @@
     <string name="settings">Settings</string>
     <string name="open_qr_scanner">Open QR scanner on launch</string>
     <string name="open_qr_scanner_summary">Open QR scanner when app starts if there are active users.</string>
+    <string name="webview_debugging">WebView debugging</string>
+    <string name="webview_debugging_summary">Enable WebView debugging and save full HAR network logs.</string>
     <string name="export_logs">Export logs</string>
-    <string name="export_logs_summary">Export rendered pages for debugging purpose.</string>
+    <string name="export_logs_summary">Export rendered pages and HAR network logs for debugging.</string>
     <string name="no_rendered_html_logs">No logs available.</string>
     <string name="export_rendered_html_logs_succeeded">Logs exported.</string>
     <string name="export_rendered_html_logs_failed">Failed to export logs.</string>
