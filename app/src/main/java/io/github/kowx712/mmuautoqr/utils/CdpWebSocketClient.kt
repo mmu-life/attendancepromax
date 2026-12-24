@@ -246,12 +246,16 @@ internal class CdpWebSocketConnection private constructor(
                 OPCODE_CLOSE -> {
                     if (!closed) {
                         val closeAck = if (payload.size >= 2) payload.copyOfRange(0, 2) else ByteArray(0)
-                        runCatching { sendFrame(OPCODE_CLOSE, closeAck) }
+                        try {
+                            sendFrame(OPCODE_CLOSE, closeAck)
+                        } catch (_: Exception) {}
                     }
                     return null
                 }
                 OPCODE_PING -> {
-                    runCatching { sendFrame(OPCODE_PONG, payload) }
+                    try {
+                        sendFrame(OPCODE_PONG, payload)
+                    } catch (_: Exception) {}
                 }
                 OPCODE_PONG -> Unit
                 OPCODE_TEXT, OPCODE_BINARY -> {
@@ -329,10 +333,12 @@ internal class CdpWebSocketConnection private constructor(
     override fun close() {
         if (closed) return
         closed = true
-        runCatching {
+        try {
             sendFrame(OPCODE_CLOSE, byteArrayOf(0x03, 0xE8.toByte())) // 1000 Normal Closure
-        }
-        runCatching { onCloseTransport() }
+        } catch (_: Exception) {}
+        try {
+            onCloseTransport()
+        } catch (_: Exception) {}
     }
 
     companion object {

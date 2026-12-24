@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Visibility
@@ -33,6 +35,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
@@ -60,8 +63,6 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -287,7 +288,7 @@ private fun ShowUserDialog(
 ) {
     var name by remember { mutableStateOf(initial?.name ?: "") }
     var userIdTextState by remember { mutableStateOf(initial?.userId ?: "") }
-    var password by remember { mutableStateOf(initial?.password ?: "") }
+    val passwordState = rememberTextFieldState(initialText = initial?.password ?: "")
     var passwordVisible by remember { mutableStateOf(false) }
     val autofillManager = LocalContext.current.getSystemService(AutofillManager::class.java)
     val dialogScope = rememberCoroutineScope()
@@ -320,11 +321,14 @@ private fun ShowUserDialog(
                         .semantics { contentType = ContentType.Username },
                     enabled = initial == null
                 )
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
+                OutlinedSecureTextField(
+                    state = passwordState,
                     label = { Text(stringResource(R.string.password)) },
-                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    textObfuscationMode = if (passwordVisible) {
+                        TextObfuscationMode.Visible
+                    } else {
+                        TextObfuscationMode.System
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .semantics { contentType = ContentType.Password },
@@ -347,6 +351,7 @@ private fun ShowUserDialog(
 
                 dialogScope.launch {
                     val effectiveUserId = initial?.userId ?: userIdTextState.trim()
+                    val password = passwordState.text.toString()
                     if (initial == null) {
                         if (userIdTextState.isBlank() || userIdTextState.length < 3) {
                             return@launch

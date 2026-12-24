@@ -202,7 +202,11 @@ class WebViewCdpHarRecorder(
                 inputStream = socket.inputStream,
                 outputStream = socket.outputStream,
                 wsPath = target.webSocketPath,
-                onCloseTransport = { runCatching { socket.close() } },
+                onCloseTransport = {
+                    try {
+                        socket.close()
+                    } catch (_: Exception) {}
+                },
             )
             socket.soTimeout = 0
             wsConnection = connection
@@ -271,7 +275,9 @@ class WebViewCdpHarRecorder(
             if (response.statusCode != 200) return null
             selectWebViewCdpTarget(String(response.body, Charsets.UTF_8))
         } finally {
-            runCatching { socket.close() }
+            try {
+                socket.close()
+            } catch (_: Exception) {}
         }
     }
 
@@ -410,11 +416,17 @@ class WebViewCdpHarRecorder(
     private fun closeTransport() {
         val conn = wsConnection
         wsConnection = null
-        runCatching { conn?.close() }
+        try {
+            conn?.close()
+        } catch (_: Exception) {}
 
         val sock = localSocket
         localSocket = null
-        runCatching { sock?.shutdownInput() }
-        runCatching { sock?.close() }
+        try {
+            sock?.shutdownInput()
+        } catch (_: Exception) {}
+        try {
+            sock?.close()
+        } catch (_: Exception) {}
     }
 }

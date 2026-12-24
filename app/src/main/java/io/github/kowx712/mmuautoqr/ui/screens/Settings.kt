@@ -5,7 +5,6 @@ import android.webkit.WebView
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -219,10 +218,10 @@ private fun SettingsScreenContent(
                     onCheckedChange = onWebViewDebuggingChanged,
                 )
                 ListItem(
-                    modifier = Modifier.clickable { onExportRenderedHtmlLogs() },
+                    onClick = onExportRenderedHtmlLogs,
                     leadingContent = { Icon(Icons.Rounded.Save, null) },
-                    headlineContent = { Text(stringResource(R.string.export_logs)) },
                     supportingContent = { Text(stringResource(R.string.export_logs_summary)) },
+                    content = { Text(stringResource(R.string.export_logs)) },
                 )
             }
             item {
@@ -274,15 +273,16 @@ fun SwitchItem(
     onCheckedChange: (Boolean) -> Unit,
 ) {
     ListItem(
-        modifier = modifier.clickable { onCheckedChange(!checked) },
+        onClick = { onCheckedChange(!checked) },
+        modifier = modifier,
         leadingContent = leadingContent,
-        headlineContent = headlineContent,
         supportingContent = supportingContent,
         trailingContent = {
             Switch(
                 checked = checked,
                 onCheckedChange = onCheckedChange,
             )
-        }
+        },
+        content = headlineContent,
     )
 }

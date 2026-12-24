@@ -13,7 +13,6 @@ val appVersionName = "1.0"
 
 android {
     namespace = "io.github.kowx712.mmuautoqr"
-    compileSdk = 37
 
     val keystoreProperties = Properties().apply {
         load(rootProject.file("keystore.properties").inputStream())
@@ -25,6 +24,12 @@ android {
         targetSdk = 37
         versionCode = appVersionCode
         versionName = appVersionName
+    }
+
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
     }
 
     signingConfigs {
